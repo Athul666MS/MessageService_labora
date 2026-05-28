@@ -23,3 +23,19 @@ class Message(models.Model):
 
     def __str__(self):
         return f"Message {self.id} | Job {self.job_id}"
+class ChatRoom(models.Model):
+
+    job_id = models.BigIntegerField(
+        unique=True
+    )
+
+    client_id = models.BigIntegerField()
+
+    freelancer_id = models.BigIntegerField()
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    class Meta:
+        db_table = "chat_rooms"

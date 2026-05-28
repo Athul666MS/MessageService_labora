@@ -11,17 +11,12 @@ class HasRole(BasePermission):
         return (
             request.user
             and request.user.is_authenticated
-            and str(user_role).lower() in self.allowed_roles
+            and str(user_role).strip().lower() in self.allowed_roles
         )
 
 
-class IsClient(HasRole):
-    allowed_roles = ["client"]
-
-
-class IsFreelancer(HasRole):
-    allowed_roles = ["freelancer"]
-
+class IsClientOrFreelancer(HasRole):
+    allowed_roles = ["client", "freelancer"]
 
 class IsAdmin(HasRole):
     allowed_roles = ["admin"]

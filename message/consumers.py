@@ -1,29 +1,70 @@
 import json
-from channels.generic.websocket import AsyncWebsocketConsumer
+import logging
+
 from channels.db import database_sync_to_async
-from django.contrib.auth.models import AnonymousUser
-from .models import Message
+from channels.generic.websocket import AsyncWebsocketConsumer
+
+from .models import Message, ChatRoom
+
+logger = logging.getLogger(__name__)
 
 
 class ChatConsumer(AsyncWebsocketConsumer):
 
     async def connect(self):
-        self.user = self.scope["user"]
 
-        # 🔒 1. Check authentication
-        if isinstance(self.user, AnonymousUser):
-            await self.close()
+        self.user_id = self.scope.get("user_id")
+        self.role = self.scope.get("role")
+
+        logger.warning(
+            f"CONNECT ATTEMPT -> "
+            f"user_id={self.user_id}, "
+            f"role={self.role}"
+        )
+
+        if not self.user_id:
+            logger.warning(
+                "No authenticated user_id found"
+            )
+            await self.close(code=4001)
             return
 
-        self.job_id = self.scope["url_route"]["kwargs"]["job_id"]
-        self.room_group_name = f"chat_job_{self.job_id}"
+        try:
+            self.job_id = int(
+                self.scope["url_route"]["kwargs"]["job_id"]
+            )
 
-        # 🔒 2. Check if user is allowed in this chat
-        is_allowed = await self.is_user_allowed(self.user.id, self.job_id)
-
-        if not is_allowed:
-            await self.close()
+        except (KeyError, ValueError):
+            logger.warning(
+                "Invalid job_id"
+            )
+            await self.close(code=4000)
             return
+
+        allowed = await self.is_user_allowed(
+            self.user_id,
+            self.job_id
+        )
+
+        logger.warning(
+            f"ACCESS CHECK -> "
+            f"user_id={self.user_id}, "
+            f"job_id={self.job_id}, "
+            f"allowed={allowed}"
+        )
+
+        if not allowed:
+            logger.warning(
+                f"ACCESS DENIED -> "
+                f"user_id={self.user_id}, "
+                f"job_id={self.job_id}"
+            )
+            await self.close(code=4003)
+            return
+
+        self.room_group_name = (
+            f"chat_job_{self.job_id}"
+        )
 
         await self.channel_layer.group_add(
             self.room_group_name,
@@ -32,33 +73,82 @@ class ChatConsumer(AsyncWebsocketConsumer):
 
         await self.accept()
 
+        logger.warning(
+            f"CONNECTED -> "
+            f"user_id={self.user_id}, "
+            f"job_id={self.job_id}"
+        )
+
     async def disconnect(self, close_code):
-        await self.channel_layer.group_discard(
-            self.room_group_name,
-            self.channel_name
+
+        if hasattr(self, "room_group_name"):
+            await self.channel_layer.group_discard(
+                self.room_group_name,
+                self.channel_name
+            )
+
+        logger.warning(
+            f"DISCONNECTED -> "
+            f"user_id={self.user_id}, "
+            f"code={close_code}"
         )
 
     async def receive(self, text_data):
-        data = json.loads(text_data)
 
-        content = data.get("content")
-        receiver_id = data.get("receiver_id")
+        try:
+            data = json.loads(text_data)
 
-        if not content or not receiver_id:
+        except json.JSONDecodeError:
+            await self.send_error(
+                "Invalid JSON"
+            )
             return
 
-        # 🔒 Always take sender from authenticated user
-        sender_id = self.user.id
+        content = data.get(
+            "content",
+            ""
+        ).strip()
 
-        # 🔒 Optional: validate receiver belongs to this job chat
-        is_allowed = await self.is_user_allowed(receiver_id, self.job_id)
-        if not is_allowed:
-            return "you are not allowed to use this method"
+        receiver_id = data.get(
+            "receiver_id"
+        )
+
+        if not content:
+            await self.send_error(
+                "Message content required"
+            )
+            return
+
+        try:
+            receiver_id = int(receiver_id)
+
+        except (TypeError, ValueError):
+            await self.send_error(
+                "Valid receiver_id required"
+            )
+            return
+
+        if receiver_id == self.user_id:
+            await self.send_error(
+                "Cannot send message to yourself"
+            )
+            return
+
+        allowed = await self.is_user_allowed(
+            receiver_id,
+            self.job_id
+        )
+
+        if not allowed:
+            await self.send_error(
+                "Receiver not allowed in this chat"
+            )
+            return
 
         message = await self.save_message(
-            sender_id,
-            receiver_id,
-            content
+            sender_id=self.user_id,
+            receiver_id=receiver_id,
+            content=content
         )
 
         await self.channel_layer.group_send(
@@ -66,18 +156,38 @@ class ChatConsumer(AsyncWebsocketConsumer):
             {
                 "type": "chat_message",
                 "id": message.id,
-                "sender_id": sender_id,
+                "job_id": self.job_id,
+                "sender_id": self.user_id,
                 "receiver_id": receiver_id,
-                "content": content,
-                "created_at": message.created_at.isoformat(),
+                "content": message.content,
+                "created_at": (
+                    message.created_at.isoformat()
+                ),
             }
         )
 
     async def chat_message(self, event):
-        await self.send(text_data=json.dumps(event))
+
+        await self.send(
+            text_data=json.dumps(event)
+        )
+
+    async def send_error(self, message):
+
+        await self.send(
+            text_data=json.dumps({
+                "error": message
+            })
+        )
 
     @database_sync_to_async
-    def save_message(self, sender_id, receiver_id, content):
+    def save_message(
+        self,
+        sender_id,
+        receiver_id,
+        content
+    ):
+
         return Message.objects.create(
             sender_id=sender_id,
             receiver_id=receiver_id,
@@ -86,28 +196,33 @@ class ChatConsumer(AsyncWebsocketConsumer):
         )
 
     @database_sync_to_async
-    def is_user_allowed(self, user_id, job_id):
-        """
-        🔥 IMPORTANT:
-        Replace this with your actual logic:
-        - Check if user is:
-            ✔ job owner (client)
-            ✔ OR accepted freelancer
-        """
+    def is_user_allowed(
+        self,
+        user_id,
+        job_id
+    ):
 
-        # Example logic (you MUST replace with real models)
-        from job.models import Job
-        from message.models import Message
+        room = ChatRoom.objects.filter(
+            job_id=job_id
+        ).first()
 
-        # Check client
-        if Job.objects.filter(id=job_id, client_id=user_id).exists():
-            return True
+        logger.warning(
+            f"ROOM CHECK -> "
+            f"user_id={user_id}, "
+            f"job_id={job_id}, "
+            f"room_exists={room is not None}"
+        )
 
-        if Message.objects.filter(
-            job_id=job_id,
-            freelancer_id=user_id,
-            status="accepted"
-        ).exists():
-            return True
+        if room is None:
+            return False
 
-        return False
+        logger.warning(
+            f"ROOM DATA -> "
+            f"client_id={room.client_id}, "
+            f"freelancer_id={room.freelancer_id}"
+        )
+
+        return (
+            room.client_id == user_id
+            or room.freelancer_id == user_id
+        )
