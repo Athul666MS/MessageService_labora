@@ -7,7 +7,8 @@ from channels.generic.websocket import AsyncWebsocketConsumer
 from .models import Message, ChatRoom
 
 logger = logging.getLogger(__name__)
-
+from django.db import transaction
+from labora_shared.notification_client import send_notification
 
 class ChatConsumer(AsyncWebsocketConsumer):
 
@@ -182,18 +183,35 @@ class ChatConsumer(AsyncWebsocketConsumer):
 
     @database_sync_to_async
     def save_message(
-        self,
-        sender_id,
-        receiver_id,
-        content
+            self,
+            sender_id,
+            receiver_id,
+            content
     ):
 
-        return Message.objects.create(
-            sender_id=sender_id,
-            receiver_id=receiver_id,
-            job_id=self.job_id,
-            content=content
-        )
+        with transaction.atomic():
+            message = Message.objects.create(
+                sender_id=sender_id,
+                receiver_id=receiver_id,
+                job_id=self.job_id,
+                content=content
+            )
+
+            transaction.on_commit(
+                lambda: send_notification(
+                    user_id=receiver_id,
+                    notification_type="new_message",
+                    title="New Message",
+                    message="You received a new message.",
+                    payload={
+                        "message_id": message.id,
+                        "job_id": self.job_id,
+                        "sender_id": sender_id
+                    }
+                )
+            )
+
+            return message
 
     @database_sync_to_async
     def is_user_allowed(

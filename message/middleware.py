@@ -23,8 +23,6 @@ def _get_public_key_pem():
         )
     )
 
-    print("JWT PUBLIC KEY PATH:", path)
-
     with open(path, "r", encoding="utf-8") as f:
         return f.read()
 
@@ -52,7 +50,6 @@ class JWTAuthMiddleware:
             token = query_params.get("token")
 
             if not token:
-                print("NO TOKEN FOUND")
 
                 return await self.app(
                     scope,
@@ -77,23 +74,17 @@ class JWTAuthMiddleware:
             scope["user_id"] = user_id
             scope["role"] = role
 
-            print("JWT PAYLOAD:", payload)
-
-            print(
-                f"AUTH SUCCESS -> user_id={user_id}, role={role}"
-            )
-
         except jwt.ExpiredSignatureError:
-            print("JWT TOKEN EXPIRED")
+            pass
 
-        except jwt.InvalidTokenError as e:
-            print("INVALID TOKEN:", e)
+        except jwt.InvalidTokenError:
+            pass
 
-        except FileNotFoundError as e:
-            print("PUBLIC KEY FILE NOT FOUND:", e)
+        except FileNotFoundError:
+            pass
 
-        except Exception as e:
-            print("MIDDLEWARE ERROR:", str(e))
+        except Exception:
+            pass
 
         return await self.app(
             scope,

@@ -19,4 +19,4 @@ class IsClientOrFreelancer(HasRole):
     allowed_roles = ["client", "freelancer"]
 
 class IsAdmin(HasRole):
-    allowed_roles = ["admin"]
+    allowed_roles = ["labora_admin"]
